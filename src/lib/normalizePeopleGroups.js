@@ -72,33 +72,66 @@ export function normalizeName(name) {
     .join(' ')
 }
 
+const COMPARED_FIELDS = [
+  'population',
+  'evangelical_percent',
+  'bible_status',
+  'language',
+  'primary_religion',
+]
+
+export function groupKey(name, country) {
+  return `${normalizeName(name).toLowerCase()}|${(country ?? '').trim().toLowerCase()}`
+}
+
+/**
+ * Merge records that describe the same people group (same canonical name and
+ * country). The first record stays the "primary" record, so filters and counts
+ * keep their original behaviour, but every source record is kept and any
+ * fields where the sources disagree are listed in `conflicts`.
+ */
 export function mergeDuplicateGroups(groups) {
   const merged = new Map()
 
   for (const group of groups) {
-    const canonicalName = normalizeName(group.name)
-    const country = group.country?.trim() ?? ''
-
-    const key = `${canonicalName.toLowerCase()}|${country.toLowerCase()}`
+    const key = groupKey(group.name, group.country)
 
     if (!merged.has(key)) {
       merged.set(key, {
         ...group,
-        name: canonicalName,
+        name: normalizeName(group.name),
+        country: group.country?.trim() ?? '',
         region: normalizeRegion(group.region),
         duplicateCount: 1,
+        sources: [group],
       })
     } else {
       const existing = merged.get(key)
-
-      merged.set(key, {
-        ...existing,
-        duplicateCount: existing.duplicateCount + 1,
-      })
+      existing.duplicateCount += 1
+      existing.sources.push(group)
     }
   }
 
-  return Array.from(merged.values())
+  return Array.from(merged.values()).map(group => ({
+    ...group,
+    conflicts: findConflicts(group.sources),
+  }))
+}
+
+export function findConflicts(sources) {
+  const conflicts = {}
+
+  if (sources.length < 2) return conflicts
+
+  for (const field of COMPARED_FIELDS) {
+    const values = [
+      ...new Set(sources.map(source => (source[field] ?? '').trim())),
+    ]
+
+    if (values.length > 1) conflicts[field] = values
+  }
+
+  return conflicts
 }
 
 export function parsePopulation(value) {
@@ -144,4 +177,16 @@ export function normalizeSearchText(value) {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+}
+
+export function parseEvangelical(value) {
+  if (value === null || value === undefined) return null
+
+  const cleaned = String(value).replace('%', '').trim()
+
+  if (cleaned === '' || cleaned.toLowerCase() === 'unknown') return null
+
+  const number = Number(cleaned)
+
+  return Number.isNaN(number) ? null : number
 }
